@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { doc, getDoc, addDoc, collection, serverTimestamp, getDocs, query, where, updateDoc } from 'firebase/firestore'
+import { Timestamp, doc, getDoc, addDoc, collection, serverTimestamp, getDocs, query, where, updateDoc } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/contexts/AuthContext'
 import { WorkoutGroup, Exercise } from '@/types'
@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
 import {
+  Calendar as CalendarIcon,
   CheckCircle2,
   Circle,
   ExternalLink,
@@ -23,7 +24,7 @@ import {
   Dumbbell,
   Info,
 } from 'lucide-react'
-import { getYouTubeSearchUrl } from '@/lib/utils'
+import { getYouTubeSearchUrl, parseLocalDateInput, toLocalDateInputValue } from '@/lib/utils'
 import { toast } from 'sonner'
 
 export function SessionPage() {
@@ -37,11 +38,13 @@ export function SessionPage() {
   const [saving, setSaving] = useState(false)
   const [expandedExercise, setExpandedExercise] = useState<string | null>(null)
 
-  const [form, setForm] = useState({
+  const [startedAt] = useState(() => new Date())
+  const [form, setForm] = useState(() => ({
+    date: toLocalDateInputValue(new Date()),
     bodyWeightKg: '',
     durationMinutes: '',
     notes: '',
-  })
+  }))
 
   useEffect(() => {
     if (!groupId) return
@@ -74,11 +77,15 @@ export function SessionPage() {
     setSaving(true)
     try {
       // Save session
+      const sessionDate = form.date
+        ? parseLocalDateInput(form.date, startedAt)
+        : startedAt
+
       await addDoc(collection(db, 'sessions'), {
         userId: appUser.uid,
         groupId: group.id,
         groupName: group.name,
-        date: serverTimestamp(),
+        date: Timestamp.fromDate(sessionDate),
         durationMinutes: parseInt(form.durationMinutes),
         bodyWeightKg: parseFloat(form.bodyWeightKg),
         notes: form.notes,
@@ -263,6 +270,20 @@ export function SessionPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="session-date" className="flex items-center gap-1">
+              <CalendarIcon className="w-3 h-3" />
+              Data do treino
+            </Label>
+            <Input
+              id="session-date"
+              type="date"
+              max={toLocalDateInputValue(new Date())}
+              value={form.date}
+              onChange={(e) => setForm({ ...form, date: e.target.value })}
+            />
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="weight" className="flex items-center gap-1">

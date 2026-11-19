@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { addDoc, collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore'
-import { CheckSquare, Clock, Dumbbell, ExternalLink, Loader2, Pause, Play, Weight, X } from 'lucide-react'
+import { Timestamp, addDoc, collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore'
+import { format, isSameDay } from 'date-fns'
+import { Calendar as CalendarIcon, CheckSquare, Clock, Dumbbell, ExternalLink, Loader2, Pause, Play, Weight, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { useAuth } from '@/contexts/AuthContext'
 import { db } from '@/lib/firebase'
-import { getYouTubeSearchUrl } from '@/lib/utils'
-import { Exercise, PersonalWorkout, WorkoutGroup } from '@/types'
+import { getSessionTimestampMs, getYouTubeSearchUrl, parseLocalDateInput, toLocalDateInputValue } from '@/lib/utils'
+import { Exercise, PersonalWorkout, WorkoutGroup, WorkoutSession } from '@/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -32,6 +33,7 @@ interface WorkoutDraft {
   exerciseWeights: Record<string, string>
   startedAt: number
   lastCheckedAt: number | null
+  sessionDate?: string
   form: { bodyWeightKg: string; notes: string }
 }
 
@@ -69,6 +71,7 @@ export function WorkoutRegistrationDialog({
   const [lastWeights, setLastWeights] = useState<Record<string, number>>({})
   const [startedAt, setStartedAt] = useState<number | null>(null)
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null)
+  const [sessionDate, setSessionDate] = useState(() => toLocalDateInputValue(new Date()))
   const [currentTime, setCurrentTime] = useState(Date.now())
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState({ bodyWeightKg: '', notes: '' })
@@ -95,12 +98,15 @@ export function WorkoutRegistrationDialog({
         limit(20)
       )
       const snap = await getDocs(q)
+      const sortedSessions = snap.docs
+        .map((docSnap) => docSnap.data() as WorkoutSession)
+        .sort((a, b) => getSessionTimestampMs(b) - getSessionTimestampMs(a))
       
       const newLastWeights: Record<string, number> = {}
       const exerciseIds = group.exercises.map((ex, i) => ex.id || `${group.id}-${i}`)
       
-      for (const docSnap of snap.docs) {
-        const weights = docSnap.data().exerciseWeights as Record<string, number> | undefined
+      for (const session of sortedSessions) {
+        const weights = session.exerciseWeights
         if (!weights) continue
         
         for (const exId of exerciseIds) {
@@ -141,8 +147,10 @@ export function WorkoutRegistrationDialog({
       setExerciseWeights(draft.exerciseWeights)
       setStartedAt(draft.startedAt)
       setLastCheckedAt(draft.lastCheckedAt)
+      setSessionDate(draft.sessionDate || toLocalDateInputValue(new Date(draft.startedAt)))
       setForm(draft.form)
       setLastWeights({})
+      if (draft.selectedGroupId) fetchLastWeights(draft.selectedGroupId)
       return
     }
 
@@ -152,6 +160,7 @@ export function WorkoutRegistrationDialog({
     setExerciseWeights({})
     setStartedAt(null)
     setLastCheckedAt(null)
+    setSessionDate(toLocalDateInputValue(new Date()))
     setForm({ bodyWeightKg: '', notes: '' })
     // Busca os pesos da última sessão para este grupo
     if (initialGroupId) fetchLastWeights(initialGroupId)
@@ -167,13 +176,14 @@ export function WorkoutRegistrationDialog({
       exerciseWeights,
       startedAt,
       lastCheckedAt,
+      sessionDate,
       form,
     }
 
     try {
       localStorage.setItem(getDraftKey(appUser.uid), JSON.stringify(draft))
     } catch { }
-  }, [appUser, completedIds, exerciseWeights, form, lastCheckedAt, open, selectedGroupId, startedAt])
+  }, [appUser, completedIds, exerciseWeights, form, lastCheckedAt, open, selectedGroupId, sessionDate, startedAt])
 
   useEffect(() => {
     if (!startedAt) return
@@ -188,8 +198,11 @@ export function WorkoutRegistrationDialog({
   // Pausa automática: se passou 1h sem marcar nenhum exercício, congela o cronômetro
   const INACTIVITY_LIMIT_MS = 60 * 60 * 1000
   const lastActivity = Math.max(startedAt ?? 0, lastCheckedAt ?? 0)
+  const isFromPreviousDay = startedAt != null && !isSameDay(new Date(startedAt), new Date(currentTime))
   const isTimerPaused = startedAt != null && (currentTime - lastActivity) > INACTIVITY_LIMIT_MS
-  const cappedNow = isTimerPaused ? lastActivity + INACTIVITY_LIMIT_MS : currentTime
+  const cappedNow = isTimerPaused
+    ? (lastCheckedAt ?? (startedAt ?? 0) + INACTIVITY_LIMIT_MS)
+    : currentTime
   const elapsedSeconds = startedAt ? Math.max(0, Math.floor((cappedNow - startedAt) / 1000)) : 0
   const elapsedLabel = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
 
@@ -200,14 +213,29 @@ export function WorkoutRegistrationDialog({
       else next.delete(id)
       return next
     })
-    if (checked) setLastCheckedAt(Date.now())
+    if (checked) {
+      const now = Date.now()
+      const currentLastActivity = Math.max(startedAt ?? now, lastCheckedAt ?? 0)
+      if (startedAt && (now - currentLastActivity) > INACTIVITY_LIMIT_MS) {
+        // Evita inflar a duração quando o usuário marca algo pendente após inatividade ou no dia seguinte
+        if (!lastCheckedAt) {
+          setLastCheckedAt(startedAt + INACTIVITY_LIMIT_MS)
+        }
+      } else {
+        setLastCheckedAt(now)
+      }
+    }
   }
 
   const startWorkout = () => {
-    setStartedAt(Date.now())
+    const now = Date.now()
+    setStartedAt(now)
     setLastCheckedAt(null)
     setCompletedIds(new Set())
     setExerciseWeights({})
+    if (!sessionDate) {
+      setSessionDate(toLocalDateInputValue(new Date(now)))
+    }
   }
 
   const cancelWorkout = () => {
@@ -217,6 +245,7 @@ export function WorkoutRegistrationDialog({
     if (appUser) removeDraft(appUser.uid)
     setStartedAt(null)
     setLastCheckedAt(null)
+    setSessionDate(toLocalDateInputValue(new Date()))
     setCompletedIds(new Set())
     setExerciseWeights({})
   }
@@ -233,6 +262,13 @@ export function WorkoutRegistrationDialog({
     }
 
     const durationMinutes = Math.max(1, Math.ceil((lastCheckedAt - startedAt) / 60000))
+    const startedDate = new Date(startedAt)
+    const startedDateStr = toLocalDateInputValue(startedDate)
+    const resolvedDate =
+      !sessionDate || sessionDate === startedDateStr
+        ? startedDate
+        : parseLocalDateInput(sessionDate, startedDate)
+
     // Monta os pesos registrados: usa o valor digitado, ou o peso anterior se o campo foi deixado vazio
     const allExerciseIds = exercises.map((ex, i) => ex.id || `${selectedGroup.id}-${i}`)
     const recordedWeights = Object.fromEntries(
@@ -255,7 +291,7 @@ export function WorkoutRegistrationDialog({
         groupId: selectedGroup.isPersonal ? '' : selectedGroup.id,
         groupName: selectedGroup.name,
         ...(selectedGroup.isPersonal ? { personalWorkoutId: selectedGroup.id } : {}),
-        date: serverTimestamp(),
+        date: Timestamp.fromDate(resolvedDate),
         durationMinutes,
         bodyWeightKg: form.bodyWeightKg ? Number.parseFloat(form.bodyWeightKg) : 0,
         notes: form.notes,
@@ -273,7 +309,11 @@ export function WorkoutRegistrationDialog({
         await updateDoc(doc(db, 'users', userDocument.id), { currentGroupIndex: nextIndex })
       }
 
-      toast.success('Treino registrado com sucesso! 💪')
+      if (!isSameDay(resolvedDate, new Date())) {
+        toast.success(`Treino registrado em ${format(resolvedDate, 'dd/MM/yyyy')}! 💪`)
+      } else {
+        toast.success('Treino registrado com sucesso! 💪')
+      }
 
       confetti({
         particleCount: 150,
@@ -310,6 +350,20 @@ export function WorkoutRegistrationDialog({
         </DialogHeader>
 
         <div className="space-y-5 px-6 pb-6">
+          {isFromPreviousDay && startedAt && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+              <CalendarIcon className="mt-0.5 size-4 shrink-0 text-amber-400" />
+              <div className="space-y-0.5">
+                <p className="font-medium text-amber-300">
+                  Treino pendente de {format(new Date(startedAt), 'dd/MM/yyyy')}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Iniciado em {format(new Date(startedAt), "dd/MM 'às' HH:mm")}. Ao concluir, ele será registrado na data de início para não duplicar o treino de hoje.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2">
             <Label>Qual treino você realizou?</Label>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -320,12 +374,18 @@ export function WorkoutRegistrationDialog({
                     key={group.id}
                     type="button"
                     onClick={() => {
+                      if (group.id === selectedGroupId) return
+                      if (startedAt && completedIds.size > 0 && !window.confirm('Trocar de treino? O progresso do treino em andamento será perdido.')) {
+                        return
+                      }
+                      if (startedAt && appUser) removeDraft(appUser.uid)
                       setSelectedGroupId(group.id)
                       setCompletedIds(new Set())
                       setExerciseWeights({})
                       setLastWeights({})
                       setStartedAt(null)
                       setLastCheckedAt(null)
+                      setSessionDate(toLocalDateInputValue(new Date()))
                       fetchLastWeights(group.id)
                     }}
                     className={`min-w-0 rounded-lg border p-3 text-left transition-colors ${selected ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/50'}`}
@@ -347,9 +407,11 @@ export function WorkoutRegistrationDialog({
                 <div className="min-w-0">
                   <Label>Exercícios concluídos</Label>
                   <p className={`mt-1 text-xs ${isTimerPaused ? 'text-yellow-500 font-medium' : 'text-muted-foreground'}`}>
-                    {isTimerPaused
-                      ? '⏸ Cronômetro pausado por inatividade. Marque um exercício para retomar.'
-                      : 'A duração final considera sua última marcação.'}
+                    {isFromPreviousDay
+                      ? '⏸ Treino iniciado em outro dia. A data original e a duração foram preservadas.'
+                      : isTimerPaused
+                        ? '⏸ Cronômetro pausado por inatividade (mais de 1h sem marcações).'
+                        : 'A duração final considera sua última marcação.'}
                   </p>
                 </div>
                 {!startedAt ? (
@@ -487,9 +549,22 @@ export function WorkoutRegistrationDialog({
             </div>
           )}
 
-          <div className="space-y-2">
-            <Label htmlFor="modal-weight" className="flex items-center gap-1"><Weight className="size-3" /> Peso corporal (kg, opcional)</Label>
-            <Input id="modal-weight" type="number" step="0.1" placeholder="Ex.: 75,5" value={form.bodyWeightKg} onChange={(event) => setForm({ ...form, bodyWeightKg: event.target.value })} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="modal-date" className="flex items-center gap-1"><CalendarIcon className="size-3" /> Data do treino</Label>
+              <Input
+                id="modal-date"
+                type="date"
+                max={toLocalDateInputValue(new Date())}
+                value={sessionDate}
+                onChange={(event) => setSessionDate(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="modal-weight" className="flex items-center gap-1"><Weight className="size-3" /> Peso corporal (kg, opcional)</Label>
+              <Input id="modal-weight" type="number" step="0.1" placeholder="Ex.: 75,5" value={form.bodyWeightKg} onChange={(event) => setForm({ ...form, bodyWeightKg: event.target.value })} />
+            </div>
           </div>
 
           <div className="space-y-2">

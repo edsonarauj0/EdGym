@@ -25,3 +25,28 @@ export function formatDuration(minutes: number) {
   if (m === 0) return `${h}h`
   return `${h}h${m}min`
 }
+
+export function toLocalDateInputValue(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+export function parseLocalDateInput(value: string, referenceDate?: Date) {
+  const [year, month, day] = value.split('-').map(Number)
+  if (!year || !month || !day) {
+    return referenceDate ? new Date(referenceDate.getTime()) : new Date()
+  }
+  const hours = referenceDate ? referenceDate.getHours() : 12
+  const minutes = referenceDate ? referenceDate.getMinutes() : 0
+  const seconds = referenceDate ? referenceDate.getSeconds() : 0
+  return new Date(year, month - 1, day, hours, minutes, seconds)
+}
+
+export function getSessionTimestampMs(session: {
+  date?: { toMillis?: () => number }
+  createdAt?: { toMillis?: () => number }
+}) {
+  return session.date?.toMillis?.() ?? session.createdAt?.toMillis?.() ?? 0
+}

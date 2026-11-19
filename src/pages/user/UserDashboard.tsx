@@ -19,7 +19,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { formatDate, formatDuration } from '@/lib/utils'
+import { formatDate, formatDuration, getSessionTimestampMs, toLocalDateInputValue } from '@/lib/utils'
 
 export function UserDashboard() {
   const { appUser } = useAuth()
@@ -89,10 +89,10 @@ export function UserDashboard() {
             limit(50)
           )
           const sessionsSnap = await getDocs(sessionsQuery)
-          const sessions = sessionsSnap.docs.map((d) => ({
+          const sessions = (sessionsSnap.docs.map((d) => ({
             id: d.id,
             ...d.data(),
-          })) as WorkoutSession[]
+          })) as WorkoutSession[]).sort((a, b) => getSessionTimestampMs(b) - getSessionTimestampMs(a))
           setRecentSessions(sessions.slice(0, 5))
 
           // Calculate unique days trained this month
@@ -103,7 +103,7 @@ export function UserDashboard() {
           sessions.forEach((s) => {
             const d = s.date?.toDate?.()
             if (d && d.getMonth() === currentMonth && d.getFullYear() === currentYear) {
-              uniqueDays.add(d.toISOString().split('T')[0])
+              uniqueDays.add(toLocalDateInputValue(d))
             }
           })
           
@@ -117,7 +117,8 @@ export function UserDashboard() {
             limit(50)
           )
           const sessionsSnap = await getDocs(simpleQuery)
-          const sessions = sessionsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as WorkoutSession[]
+          const sessions = (sessionsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as WorkoutSession[])
+            .sort((a, b) => getSessionTimestampMs(b) - getSessionTimestampMs(a))
           setRecentSessions(sessions.slice(0, 5))
           
           const currentMonth = new Date().getMonth()
@@ -126,7 +127,7 @@ export function UserDashboard() {
           sessions.forEach((s) => {
             const d = s.date?.toDate?.()
             if (d && d.getMonth() === currentMonth && d.getFullYear() === currentYear) {
-              uniqueDays.add(d.toISOString().split('T')[0])
+              uniqueDays.add(toLocalDateInputValue(d))
             }
           })
           setStreak(uniqueDays.size)

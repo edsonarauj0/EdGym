@@ -19,7 +19,7 @@ import {
 } from 'recharts'
 import { format } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
-import { formatDuration } from '@/lib/utils'
+import { formatDuration, getSessionTimestampMs } from '@/lib/utils'
 
 export function ProgressPage() {
   const { appUser } = useAuth()
@@ -38,7 +38,9 @@ export function ProgressPage() {
           orderBy('createdAt', 'asc')
         )
         const snap = await getDocs(q)
-        setSessions(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutSession)))
+        const loadedSessions = (snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutSession)))
+          .sort((a, b) => getSessionTimestampMs(a) - getSessionTimestampMs(b))
+        setSessions(loadedSessions)
 
         // Load personal workout
         const personalWorkoutSnap = await getDoc(doc(db, 'personalWorkouts', appUser.uid))

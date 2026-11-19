@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react'
-import { collection, getDocs, query, where, orderBy } from 'firebase/firestore'
+import { useEffect, useMemo, useState } from 'react'
+import { Timestamp, collection, doc, getDocs, orderBy, query, updateDoc, where } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/contexts/AuthContext'
 import { WorkoutSession } from '@/types'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { Calendar as CalendarIcon, Clock, Weight, FileText, Loader2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Input } from '@/components/ui/input'
+import { Calendar as CalendarIcon, Clock, Weight, FileText, Loader2, ChevronLeft, ChevronRight, Pencil, Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { formatDuration } from '@/lib/utils'
+import { formatDuration, getSessionTimestampMs, parseLocalDateInput, toLocalDateInputValue } from '@/lib/utils'
+import { toast } from 'sonner'
 import {
   format,
   startOfMonth,
@@ -28,7 +30,9 @@ export function CalendarPage() {
   const [loading, setLoading] = useState(true)
   const [currentMonth, setCurrentMonth] = useState(new Date())
   const [selectedDay, setSelectedDay] = useState<Date | null>(null)
-  const [selectedSessions, setSelectedSessions] = useState<WorkoutSession[]>([])
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
+  const [editingDate, setEditingDate] = useState('')
+  const [savingDate, setSavingDate] = useState(false)
 
   useEffect(() => {
     if (!appUser) return
@@ -40,7 +44,10 @@ export function CalendarPage() {
           orderBy('createdAt', 'desc')
         )
         const snap = await getDocs(q)
-        setSessions(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutSession)))
+        const loaded = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as WorkoutSession))
+          .sort((a, b) => getSessionTimestampMs(b) - getSessionTimestampMs(a))
+        setSessions(loaded)
       } finally {
         setLoading(false)
       }
@@ -48,13 +55,54 @@ export function CalendarPage() {
     load()
   }, [appUser])
 
+  const selectedSessions = useMemo(() => {
+    if (!selectedDay) return []
+    return sessions.filter((s) => {
+      if (!s.date?.toDate) return false
+      return isSameDay(s.date.toDate(), selectedDay)
+    })
+  }, [selectedDay, sessions])
+
   const handleDayClick = (day: Date) => {
     setSelectedDay(day)
-    const daySessions = sessions.filter((s) => {
-      if (!s.date?.toDate) return false
-      return isSameDay(s.date.toDate(), day)
-    })
-    setSelectedSessions(daySessions)
+    setEditingSessionId(null)
+    setEditingDate('')
+  }
+
+  const startEditingDate = (session: WorkoutSession) => {
+    const currentDate = session.date?.toDate?.() ?? new Date()
+    setEditingSessionId(session.id)
+    setEditingDate(toLocalDateInputValue(currentDate))
+  }
+
+  const cancelEditingDate = () => {
+    setEditingSessionId(null)
+    setEditingDate('')
+  }
+
+  const handleUpdateSessionDate = async (session: WorkoutSession) => {
+    if (!editingDate) return
+    const originalDate = session.date?.toDate?.() ?? new Date()
+    const updatedDate = parseLocalDateInput(editingDate, originalDate)
+    const updatedTimestamp = Timestamp.fromDate(updatedDate)
+
+    setSavingDate(true)
+    try {
+      await updateDoc(doc(db, 'sessions', session.id), { date: updatedTimestamp })
+      setSessions((prev) =>
+        prev
+          .map((item) => (item.id === session.id ? { ...item, date: updatedTimestamp } : item))
+          .sort((a, b) => getSessionTimestampMs(b) - getSessionTimestampMs(a))
+      )
+      setEditingSessionId(null)
+      setEditingDate('')
+      toast.success(`Data do treino atualizada para ${format(updatedDate, 'dd/MM/yyyy')}!`)
+    } catch (err) {
+      console.error(err)
+      toast.error('Não foi possível alterar a data do treino.')
+    } finally {
+      setSavingDate(false)
+    }
   }
 
   // Build calendar grid
@@ -197,39 +245,91 @@ export function CalendarPage() {
                   Nenhum treino registrado neste dia.
                 </p>
               ) : (
-                selectedSessions.map((session) => (
-                  <div key={session.id} className="space-y-3">
-                    <div>
-                      <Badge className="mb-2">{session.groupName}</Badge>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="bg-secondary/50 rounded-lg p-3 text-center">
-                        <Clock className="w-4 h-4 text-primary mx-auto mb-1" />
-                        <p className="font-bold text-lg">{formatDuration(session.durationMinutes)}</p>
-                        <p className="text-xs text-muted-foreground">Duração</p>
-                      </div>
-                      <div className="bg-secondary/50 rounded-lg p-3 text-center">
-                        <Weight className="w-4 h-4 text-blue-400 mx-auto mb-1" />
-                        <p className="font-bold text-lg">{session.bodyWeightKg}kg</p>
-                        <p className="text-xs text-muted-foreground">Peso</p>
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium text-muted-foreground mb-1">Exercícios concluídos</p>
-                      <Badge variant="secondary">
-                        {session.completedExerciseIds?.length || 0} exercícios
-                      </Badge>
-                    </div>
-                    {session.notes && (
-                      <div className="bg-secondary/30 rounded-lg p-3">
-                        <div className="flex items-start gap-2">
-                          <FileText className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
-                          <p className="text-sm text-muted-foreground">{session.notes}</p>
+                <div className="space-y-4">
+                  {selectedSessions.map((session, index) => {
+                    const isEditing = editingSessionId === session.id
+                    return (
+                      <div
+                        key={session.id}
+                        className={`space-y-3 ${index > 0 ? 'border-t border-border/50 pt-4' : ''}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <Badge>{session.groupName}</Badge>
+                          {!isEditing && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                              onClick={() => startEditingDate(session)}
+                            >
+                              <Pencil className="w-3 h-3 mr-1" />
+                              Alterar data
+                            </Button>
+                          )}
                         </div>
+
+                        {isEditing && (
+                          <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-secondary/30 p-2">
+                            <Input
+                              type="date"
+                              max={toLocalDateInputValue(new Date())}
+                              value={editingDate}
+                              onChange={(e) => setEditingDate(e.target.value)}
+                              className="h-8 text-xs"
+                              disabled={savingDate}
+                            />
+                            <Button
+                              size="icon"
+                              className="h-8 w-8 shrink-0"
+                              onClick={() => handleUpdateSessionDate(session)}
+                              disabled={savingDate || !editingDate}
+                              aria-label="Salvar nova data"
+                            >
+                              {savingDate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 shrink-0"
+                              onClick={cancelEditingDate}
+                              disabled={savingDate}
+                              aria-label="Cancelar edição de data"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="bg-secondary/50 rounded-lg p-3 text-center">
+                            <Clock className="w-4 h-4 text-primary mx-auto mb-1" />
+                            <p className="font-bold text-lg">{formatDuration(session.durationMinutes)}</p>
+                            <p className="text-xs text-muted-foreground">Duração</p>
+                          </div>
+                          <div className="bg-secondary/50 rounded-lg p-3 text-center">
+                            <Weight className="w-4 h-4 text-blue-400 mx-auto mb-1" />
+                            <p className="font-bold text-lg">{session.bodyWeightKg}kg</p>
+                            <p className="text-xs text-muted-foreground">Peso</p>
+                          </div>
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium text-muted-foreground mb-1">Exercícios concluídos</p>
+                          <Badge variant="secondary">
+                            {session.completedExerciseIds?.length || 0} exercícios
+                          </Badge>
+                        </div>
+                        {session.notes && (
+                          <div className="bg-secondary/30 rounded-lg p-3">
+                            <div className="flex items-start gap-2">
+                              <FileText className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
+                              <p className="text-sm text-muted-foreground">{session.notes}</p>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ))
+                    )
+                  })}
+                </div>
               )}
             </CardContent>
           </Card>
