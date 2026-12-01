@@ -233,6 +233,8 @@ export function AiAssistantPanel({ isOpen, onClose }: AiAssistantPanelProps) {
       activeWorkout: activeWorkoutCtx,
       totalUsers: usersSnap.size,
       userName: appUser?.name,
+      userGoal: appUser?.goal,
+      userLevel: appUser?.experienceLevel,
       isAdmin,
       userId: appUser?.uid,
     }

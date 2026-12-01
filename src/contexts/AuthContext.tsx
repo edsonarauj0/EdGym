@@ -1,12 +1,24 @@
-import React, { createContext, useContext, useEffect, useState } from 'react'
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth'
-import { auth } from '@/lib/firebase'
+import { doc, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore'
+import { auth, db } from '@/lib/firebase'
 import { AppUser } from '@/types'
+
+export interface RegisterData {
+  name: string
+  email: string
+  password: string
+  goal?: string
+  experienceLevel?: string
+  initialWeightKg?: number
+}
 
 interface AuthContextType {
   currentUser: User | null
@@ -14,6 +26,7 @@ interface AuthContextType {
   isAdmin: boolean
   loading: boolean
   login: (email: string, password: string) => Promise<AppUser | null>
+  register: (data: RegisterData) => Promise<AppUser>
   logout: () => Promise<void>
 }
 
@@ -131,9 +144,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Aguarda a restauração da credencial persistida antes de decidir a rota.
   // Isso evita que um refresh redirecione temporariamente para o login.
   const [loading, setLoading] = useState(true)
+  const isRegisteringRef = useRef(false)
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (isRegisteringRef.current) {
+        return
+      }
+
       if (!user) {
         setCurrentUser(null)
         setAppUser(null)
@@ -210,6 +228,63 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const register = async (data: RegisterData): Promise<AppUser> => {
+    const trimmedName = data.name.trim()
+    const normalizedEmail = data.email.trim().toLowerCase()
+
+    isRegisteringRef.current = true
+    startSession()
+    try {
+      const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, data.password)
+      await updateProfile(credential.user, { displayName: trimmedName }).catch(() => {})
+
+      const firestorePayload = {
+        uid: credential.user.uid,
+        name: trimmedName,
+        email: normalizedEmail,
+        role: 'user' as const,
+        assignedGroupIds: [] as string[],
+        currentGroupIndex: 0,
+        isolatedScope: true,
+        ...(data.goal ? { goal: data.goal } : {}),
+        ...(data.experienceLevel ? { experienceLevel: data.experienceLevel } : {}),
+        ...(data.initialWeightKg != null && data.initialWeightKg > 0
+          ? { initialWeightKg: data.initialWeightKg }
+          : {}),
+        createdAt: serverTimestamp(),
+      }
+
+      await setDoc(doc(db, 'users', credential.user.uid), firestorePayload)
+
+      const profile: AppUser = {
+        uid: credential.user.uid,
+        name: trimmedName,
+        email: normalizedEmail,
+        role: 'user',
+        assignedGroupIds: [],
+        currentGroupIndex: 0,
+        isolatedScope: true,
+        ...(data.goal ? { goal: data.goal } : {}),
+        ...(data.experienceLevel ? { experienceLevel: data.experienceLevel } : {}),
+        ...(data.initialWeightKg != null && data.initialWeightKg > 0
+          ? { initialWeightKg: data.initialWeightKg }
+          : {}),
+        createdAt: Timestamp.now(),
+      }
+
+      setCurrentUser(credential.user)
+      setAppUser(profile)
+      setCachedUser(profile)
+      setLoading(false)
+      return profile
+    } catch (err) {
+      clearSession()
+      throw err
+    } finally {
+      isRegisteringRef.current = false
+    }
+  }
+
   const logout = async () => {
     await signOut(auth)
     setAppUser(null)
@@ -220,7 +295,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isAdmin = appUser?.role === 'admin'
 
   return (
-    <AuthContext.Provider value={{ currentUser, appUser, isAdmin, loading, login, logout }}>
+    <AuthContext.Provider value={{ currentUser, appUser, isAdmin, loading, login, register, logout }}>
       {children}
     </AuthContext.Provider>
   )

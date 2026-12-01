@@ -246,6 +246,8 @@ export interface EdGymContext {
   activeWorkout?: ActiveWorkoutSummary | null
   totalUsers: number
   userName?: string
+  userGoal?: string
+  userLevel?: string
   isAdmin?: boolean
   userId?: string
 }
@@ -793,10 +795,15 @@ ${ctx.activeWorkout.exercises
       ? `\nCARGAS RECENTES DO ALUNO:\n${ctx.recentWeightsSummary.map((line) => `- ${line}`).join('\n')}\n`
       : ''
 
+  const profileLines = [
+    ctx.userGoal ? `- Objetivo principal: ${ctx.userGoal}` : '',
+    ctx.userLevel ? `- Nível de experiência: ${ctx.userLevel}` : '',
+  ].filter(Boolean).join('\n')
+
   return `Você é o Robô Ed, o personal trainer IA e parceiro de treinos de ${ctx.userName || 'aluno'} no app EdGym.
 
-CONTEXTO DA ACADEMIA:
-- Aparelhos disponíveis: ${ctx.equipmentList.length > 0 ? ctx.equipmentList.join(', ') : 'Nenhum cadastrado ainda'}
+CONTEXTO DA ACADEMIA E PERFIL:
+${profileLines ? `${profileLines}\n` : ''}- Aparelhos disponíveis: ${ctx.equipmentList.length > 0 ? ctx.equipmentList.join(', ') : 'Nenhum cadastrado ainda'}
 
 TREINOS ATUAIS DO ALUNO:
 ${formatWorkoutsForPrompt(ctx.userWorkouts)}

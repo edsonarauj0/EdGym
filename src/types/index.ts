@@ -30,6 +30,9 @@ export interface AppUser {
   assignedGroupIds: string[]
   currentGroupIndex: number
   isolatedScope?: boolean
+  goal?: string
+  experienceLevel?: string
+  initialWeightKg?: number
   createdAt: Timestamp
 }
 

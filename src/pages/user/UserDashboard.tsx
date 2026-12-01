@@ -19,6 +19,8 @@ import {
   Loader2,
   Share2,
   Camera,
+  Bot,
+  Plus,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { formatDate, formatDuration, getSessionTimestampMs, toLocalDateInputValue } from '@/lib/utils'
@@ -29,6 +31,7 @@ export function UserDashboard() {
   const navigate = useNavigate()
   const workoutsVersion = useWorkoutAiStore((state) => state.workoutsVersion)
   const openReceipt = useWorkoutAiStore((state) => state.openReceipt)
+  const openAi = useWorkoutAiStore((state) => state.openAi)
   const [todayGroup, setTodayGroup] = useState<WorkoutGroup | null>(null)
   const [assignedGroups, setAssignedGroups] = useState<WorkoutGroup[]>([])
   const [personalWorkout, setPersonalWorkout] = useState<PersonalWorkout | null>(null)
@@ -162,7 +165,7 @@ export function UserDashboard() {
 
   const activeWorkout = personalWorkout ?? todayGroup
   const totalExercises = activeWorkout?.exercises?.length || 0
-  const latestWeight = recentSessions[0]?.bodyWeightKg || 0
+  const latestWeight = recentSessions[0]?.bodyWeightKg || appUser?.initialWeightKg || 0
 
   return (
     <div className="space-y-6">
@@ -242,12 +245,38 @@ export function UserDashboard() {
         </CardHeader>
         <CardContent>
           {!activeWorkout ? (
-            <div className="text-center py-6">
-              <Dumbbell className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
-              <p className="text-muted-foreground">
-                Nenhum treino atribuído ainda.
-              </p>
-              <p className="text-sm text-muted-foreground">Aguarde seu treinador configurar seu plano.</p>
+            <div className="text-center py-6 space-y-4">
+              <div>
+                <Dumbbell className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
+                <p className="font-medium">
+                  Você ainda não tem um treino configurado.
+                </p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  Envie fotos dos aparelhos, crie seu primeiro grupo ou peça para a IA montar para você!
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button size="sm" onClick={() => navigate('/workouts')}>
+                  <Plus className="w-4 h-4 mr-1.5" />
+                  Criar meu treino
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => navigate('/equipment')}>
+                  <Camera className="w-4 h-4 mr-1.5 text-primary" />
+                  Foto de aparelho (IA)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    openAi(
+                      `Quero montar meu primeiro plano de treinos.${appUser?.goal ? ` Meu objetivo é ${appUser.goal}.` : ''}${appUser?.experienceLevel ? ` Meu nível é ${appUser.experienceLevel}.` : ''}`,
+                    )
+                  }
+                >
+                  <Bot className="w-4 h-4 mr-1.5 text-primary" />
+                  Montar com Robô Ed
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="space-y-4">
