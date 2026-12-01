@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Timestamp, collection, doc, getDocs, orderBy, query, updateDoc, where } from 'firebase/firestore'
+import { Timestamp, doc, updateDoc } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/contexts/AuthContext'
+import { fetchUserSessions, formatWeightValue } from '@/lib/sessions'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
 import { WorkoutSession } from '@/types'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import { Calendar as CalendarIcon, Clock, Weight, FileText, Loader2, ChevronLeft, ChevronRight, Pencil, Check, X } from 'lucide-react'
+import { Calendar as CalendarIcon, Clock, Weight, FileText, Loader2, ChevronLeft, ChevronRight, Pencil, Check, X, Share2, Dumbbell } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatDuration, getSessionTimestampMs, parseLocalDateInput, toLocalDateInputValue } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -26,6 +28,7 @@ import { ptBR } from 'date-fns/locale'
 
 export function CalendarPage() {
   const { appUser } = useAuth()
+  const openReceipt = useWorkoutAiStore((state) => state.openReceipt)
   const [sessions, setSessions] = useState<WorkoutSession[]>([])
   const [loading, setLoading] = useState(true)
   const [currentMonth, setCurrentMonth] = useState(new Date())
@@ -38,15 +41,7 @@ export function CalendarPage() {
     if (!appUser) return
     const load = async () => {
       try {
-        const q = query(
-          collection(db, 'sessions'),
-          where('userId', '==', appUser.uid),
-          orderBy('createdAt', 'desc')
-        )
-        const snap = await getDocs(q)
-        const loaded = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() } as WorkoutSession))
-          .sort((a, b) => getSessionTimestampMs(b) - getSessionTimestampMs(a))
+        const loaded = await fetchUserSessions(appUser.uid, 200)
         setSessions(loaded)
       } finally {
         setLoading(false)
@@ -313,10 +308,28 @@ export function CalendarPage() {
                           </div>
                         </div>
                         <div>
-                          <p className="text-xs font-medium text-muted-foreground mb-1">Exercícios concluídos</p>
-                          <Badge variant="secondary">
-                            {session.completedExerciseIds?.length || 0} exercícios
-                          </Badge>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <p className="text-xs font-medium text-muted-foreground">Exercícios concluídos</p>
+                            <Badge variant="secondary">
+                              {session.completedExerciseIds?.length || 0} exercícios
+                            </Badge>
+                          </div>
+                          {session.completedExercises && session.completedExercises.length > 0 && (
+                            <div className="space-y-1 rounded-lg bg-secondary/20 p-2.5 text-xs">
+                              {session.completedExercises.map((ex, idx) => (
+                                <div key={`${ex.id}-${idx}`} className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                                    <Dumbbell className="w-3 h-3 text-primary shrink-0" />
+                                    <span className="truncate">{ex.name}</span>
+                                  </span>
+                                  <span className="shrink-0 text-muted-foreground">
+                                    {ex.sets}x{ex.reps}
+                                    {ex.weightKg != null ? ` • ${formatWeightValue(ex.weightKg)} kg` : ''}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                         {session.notes && (
                           <div className="bg-secondary/30 rounded-lg p-3">
@@ -326,6 +339,15 @@ export function CalendarPage() {
                             </div>
                           </div>
                         )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="w-full text-xs"
+                          onClick={() => openReceipt(session, appUser?.name || '')}
+                        >
+                          <Share2 className="w-3.5 h-3.5 mr-1.5" />
+                          Gerar comprovante de treino
+                        </Button>
                       </div>
                     )
                   })}

@@ -13,7 +13,7 @@ interface AuthContextType {
   appUser: AppUser | null
   isAdmin: boolean
   loading: boolean
-  login: (email: string, password: string) => Promise<void>
+  login: (email: string, password: string) => Promise<AppUser | null>
   logout: () => Promise<void>
 }
 
@@ -134,9 +134,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user)
-
       if (!user) {
+        setCurrentUser(null)
         setAppUser(null)
         setCachedUser(null)
         setLoading(false)
@@ -144,13 +143,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (!hasValidSession()) {
+        clearSession()
+        setCachedUser(null)
+        setAppUser(null)
+        setCurrentUser(null)
         await signOut(auth)
+        setLoading(false)
         return
       }
 
-      // Se tem cache válido, usa imediatamente e atualiza em background
+      setCurrentUser(user)
+
+      // Se tem cache válido para o MESMO usuário, usa imediatamente e atualiza em background
       const cached = getCachedUser()
-      if (cached) {
+      if (cached && cached.uid === user.uid) {
         setAppUser(cached)
         setLoading(false)
         // Atualiza silenciosamente em background
@@ -162,7 +168,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return
       }
 
-      // Sem cache: busca via REST e aguarda
+      // Sem cache compatível: limpa cache antigo, busca via REST e aguarda
+      setAppUser(null)
+      setCachedUser(null)
+      setLoading(true)
       try {
         const token = await user.getIdToken()
         const profile = await fetchUserProfile(user.uid, token)
@@ -180,9 +189,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return unsubAuth
   }, [])
 
-  const login = async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email, password)
+  const login = async (email: string, password: string): Promise<AppUser | null> => {
+    // Inicia a janela de sessão ANTES do signIn para evitar que onAuthStateChanged
+    // leia uma sessão expirada anterior e desconecte o usuário no primeiro login.
     startSession()
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email, password)
+      const token = await credential.user.getIdToken()
+      const profile = await fetchUserProfile(credential.user.uid, token)
+      setCurrentUser(credential.user)
+      if (profile) {
+        setAppUser(profile)
+        setCachedUser(profile)
+      }
+      setLoading(false)
+      return profile
+    } catch (err) {
+      clearSession()
+      throw err
+    }
   }
 
   const logout = async () => {

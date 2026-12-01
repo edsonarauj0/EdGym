@@ -25,8 +25,10 @@ import {
   ChevronUp,
   ExternalLink,
   Dumbbell,
+  Pencil,
 } from 'lucide-react'
 import { getYouTubeSearchUrl } from '@/lib/utils'
+import { ExerciseEditorDialog } from '@/components/shared/ExerciseEditorDialog'
 import { toast } from 'sonner'
 
 const GROUP_COLORS = [
@@ -36,10 +38,17 @@ const GROUP_COLORS = [
 
 export function WorkoutGroupsPage() {
   const [groups, setGroups] = useState<WorkoutGroup[]>([])
-  const [equipment, setEquipment] = useState<(Equipment & { exercises?: Exercise[] })[]>([])
+  const [equipment, setEquipment] = useState<Equipment[]>([])
+  const [equipmentExercises, setEquipmentExercises] = useState<Exercise[]>([])
   const [loading, setLoading] = useState(true)
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null)
   const [showCreateForm, setShowCreateForm] = useState(false)
+  const [editingExerciseState, setEditingExerciseState] = useState<{
+    open: boolean
+    groupId: string
+    exercise: Exercise | null
+    index: number | null
+  }>({ open: false, groupId: '', exercise: null, index: null })
 
   // Form state
   const [form, setForm] = useState({
@@ -52,12 +61,14 @@ export function WorkoutGroupsPage() {
   const loadData = async () => {
     setLoading(true)
     try {
-      const [groupsSnap, equipSnap] = await Promise.all([
+      const [groupsSnap, equipSnap, exSnap] = await Promise.all([
         getDocs(collection(db, 'workoutGroups')),
         getDocs(collection(db, 'equipment')),
+        getDocs(collection(db, 'exercises')),
       ])
       setGroups(groupsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutGroup)))
-      setEquipment(equipSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Equipment & { exercises?: Exercise[] })))
+      setEquipment(equipSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Equipment)))
+      setEquipmentExercises(exSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Exercise)))
     } finally {
       setLoading(false)
     }
@@ -93,11 +104,28 @@ export function WorkoutGroupsPage() {
     await loadData()
   }
 
-  const handleRemoveExercise = async (groupId: string, exId: string) => {
+  const handleRemoveExercise = async (groupId: string, exId: string, idx: number) => {
     const group = groups.find((g) => g.id === groupId)
     if (!group) return
-    const updated = (group.exercises || []).filter((e) => e.id !== exId)
+    const updated = (group.exercises || []).filter((e, i) => (e.id ? e.id !== exId : i !== idx))
     await updateDoc(doc(db, 'workoutGroups', groupId), { exercises: updated })
+    toast.success('Exercício removido.')
+    await loadData()
+  }
+
+  const handleSaveEditedExercise = async (updatedExercise: Exercise) => {
+    const { groupId, index } = editingExerciseState
+    const group = groups.find((g) => g.id === groupId)
+    if (!group) return
+    const list = [...(group.exercises || [])]
+    if (index !== null && index >= 0 && index < list.length) {
+      list[index] = { ...updatedExercise, orderIndex: index }
+      toast.success(`Exercício "${updatedExercise.name}" atualizado!`)
+    } else {
+      list.push({ ...updatedExercise, orderIndex: list.length })
+      toast.success(`Exercício "${updatedExercise.name}" adicionado!`)
+    }
+    await updateDoc(doc(db, 'workoutGroups', groupId), { exercises: list })
     await loadData()
   }
 
@@ -258,53 +286,87 @@ export function WorkoutGroupsPage() {
                   )}
 
                   {/* Existing exercises */}
-                  {(group.exercises || []).length > 0 && (
-                    <div className="space-y-2">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
                       <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Exercícios do grupo</p>
-                      {group.exercises.map((ex) => (
-                        <div key={ex.id} className="flex items-center justify-between p-3 bg-secondary/30 rounded-lg">
-                          <div className="flex items-center gap-3">
-                            <Dumbbell className="w-4 h-4 text-primary shrink-0" />
-                            <div>
-                              <p className="text-sm font-medium">{ex.name}</p>
-                              <p className="text-xs text-muted-foreground">{ex.equipmentName} • {ex.sets}x{ex.reps} • {ex.restSeconds}s descanso</p>
-                            </div>
-                          </div>
-                          <div className="flex gap-2">
-                            <a
-                              href={getYouTubeSearchUrl(ex.videoSearchQuery)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-primary hover:text-primary/80"
-                            >
-                              <ExternalLink className="w-4 h-4" />
-                            </a>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 text-muted-foreground hover:text-red-400"
-                              onClick={() => handleRemoveExercise(group.id, ex.id)}
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() =>
+                          setEditingExerciseState({
+                            open: true,
+                            groupId: group.id,
+                            exercise: null,
+                            index: null,
+                          })
+                        }
+                      >
+                        <Plus className="w-3 h-3 mr-1" />
+                        Novo exercício manual
+                      </Button>
+                    </div>
+                    {(group.exercises || []).map((ex, idx) => (
+                      <div key={ex.id || `${group.id}-${idx}`} className="flex items-center justify-between p-3 bg-secondary/30 rounded-lg">
+                        <div className="flex items-center gap-3">
+                          <Dumbbell className="w-4 h-4 text-primary shrink-0" />
+                          <div>
+                            <p className="text-sm font-medium">{ex.name}</p>
+                            <p className="text-xs text-muted-foreground">{ex.equipmentName} • {ex.sets}x{ex.reps} • {ex.restSeconds}s descanso</p>
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        <div className="flex items-center gap-1">
+                          <a
+                            href={getYouTubeSearchUrl(ex.videoSearchQuery || ex.name)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 text-primary hover:text-primary/80"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            title="Editar exercício"
+                            onClick={() =>
+                              setEditingExerciseState({
+                                open: true,
+                                groupId: group.id,
+                                exercise: ex,
+                                index: idx,
+                              })
+                            }
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-red-400"
+                            title="Remover exercício"
+                            onClick={() => handleRemoveExercise(group.id, ex.id, idx)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
 
                   {/* Add exercises from equipment */}
                   <div>
                     <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-3">
                       Adicionar exercício de um aparelho
                     </p>
-                    <div className="space-y-3">
-                      {equipment.map((eq) =>
-                        (eq.exercises as Exercise[] | undefined)?.map((ex) => (
-                          <div key={`${eq.id}-${ex.name}`} className="flex items-center justify-between p-3 border border-border rounded-lg hover:border-primary/30 transition-colors">
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {equipmentExercises.map((ex) => {
+                        const eq = equipment.find((item) => item.id === ex.equipmentId)
+                        return (
+                          <div key={ex.id} className="flex items-center justify-between p-3 border border-border rounded-lg hover:border-primary/30 transition-colors">
                             <div>
                               <p className="text-sm font-medium">{ex.name}</p>
-                              <p className="text-xs text-muted-foreground">{eq.name} • {ex.sets}x{ex.reps}</p>
+                              <p className="text-xs text-muted-foreground">{eq?.name || ex.equipmentName} • {ex.sets}x{ex.reps}</p>
                             </div>
                             <Button
                               size="sm"
@@ -312,9 +374,9 @@ export function WorkoutGroupsPage() {
                               onClick={() =>
                                 handleAddExercise(group.id, {
                                   ...ex,
-                                  equipmentId: eq.id,
-                                  equipmentName: eq.name,
-                                  imageUrl: eq.imageUrl,
+                                  equipmentId: eq?.id || ex.equipmentId || '',
+                                  equipmentName: eq?.name || ex.equipmentName || 'Aparelho',
+                                  ...(eq?.imageUrl ? { imageUrl: eq.imageUrl } : {}),
                                 })
                               }
                             >
@@ -322,11 +384,11 @@ export function WorkoutGroupsPage() {
                               Adicionar
                             </Button>
                           </div>
-                        ))
-                      )}
-                      {equipment.length === 0 && (
+                        )
+                      })}
+                      {equipmentExercises.length === 0 && (
                         <p className="text-sm text-muted-foreground text-center py-4">
-                          Nenhum aparelho cadastrado. Cadastre aparelhos primeiro.
+                          Nenhum exercício de aparelho cadastrado ainda. Cadastre aparelhos primeiro.
                         </p>
                       )}
                     </div>
@@ -337,6 +399,13 @@ export function WorkoutGroupsPage() {
           ))}
         </div>
       )}
+
+      <ExerciseEditorDialog
+        open={editingExerciseState.open}
+        onOpenChange={(open) => setEditingExerciseState((prev) => ({ ...prev, open }))}
+        exercise={editingExerciseState.exercise}
+        onSave={handleSaveEditedExercise}
+      />
     </div>
   )
 }

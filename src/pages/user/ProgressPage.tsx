@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { collection, getDocs, query, where, orderBy, doc, getDoc } from 'firebase/firestore'
+import { collection, getDocs, query, where, doc, getDoc } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/contexts/AuthContext'
-import { WorkoutSession, WorkoutGroup, PersonalWorkout, Exercise } from '@/types'
+import { fetchUserSessions, getExerciseKey, getExerciseWeightFromSession } from '@/lib/sessions'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
+import { WorkoutSession, WorkoutGroup, PersonalWorkout } from '@/types'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { TrendingUp, Weight, Clock, Activity, Loader2, ChevronDown, Dumbbell } from 'lucide-react'
@@ -23,6 +25,7 @@ import { formatDuration, getSessionTimestampMs } from '@/lib/utils'
 
 export function ProgressPage() {
   const { appUser } = useAuth()
+  const workoutsVersion = useWorkoutAiStore((state) => state.workoutsVersion)
   const [sessions, setSessions] = useState<WorkoutSession[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -32,14 +35,10 @@ export function ProgressPage() {
     if (!appUser) return
     const load = async () => {
       try {
-        const q = query(
-          collection(db, 'sessions'),
-          where('userId', '==', appUser.uid),
-          orderBy('createdAt', 'asc')
+        const fetchedSessions = await fetchUserSessions(appUser.uid, 200)
+        const loadedSessions = [...fetchedSessions].sort(
+          (a, b) => getSessionTimestampMs(a) - getSessionTimestampMs(b)
         )
-        const snap = await getDocs(q)
-        const loadedSessions = (snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutSession)))
-          .sort((a, b) => getSessionTimestampMs(a) - getSessionTimestampMs(b))
         setSessions(loadedSessions)
 
         // Load personal workout
@@ -67,7 +66,7 @@ export function ProgressPage() {
       }
     }
     load()
-  }, [appUser])
+  }, [appUser, workoutsVersion])
 
   if (loading) {
     return (
@@ -187,14 +186,18 @@ export function ProgressPage() {
                   </summary>
                   <div className="p-4 bg-background space-y-4 border-t border-border/50">
                     {group.exercises?.map((ex, i) => {
-                      const exId = ex.id || `${group.id}-${i}`
-                      const groupSessions = sessions.filter(s => s.groupId === group.id || s.personalWorkoutId === group.id)
-                      const exProgress = groupSessions
-                        .filter(s => s.date && typeof s.date.toDate === 'function' && s.exerciseWeights?.[exId] !== undefined)
-                        .map(s => ({
-                          date: format(s.date.toDate(), 'dd/MM', { locale: ptBR }),
-                          peso: s.exerciseWeights![exId]
-                        }))
+                      const exId = getExerciseKey(ex, group.id, i)
+                      const exProgress = sessions
+                        .filter((s) => s.date && typeof s.date.toDate === 'function')
+                        .map((s) => {
+                          const peso = getExerciseWeightFromSession(s, exId, ex.name)
+                          if (peso === null) return null
+                          return {
+                            date: format(s.date.toDate(), 'dd/MM', { locale: ptBR }),
+                            peso,
+                          }
+                        })
+                        .filter((point): point is { date: string; peso: number } => point !== null)
 
                       if (exProgress.length === 0) return null
 
@@ -202,8 +205,13 @@ export function ProgressPage() {
                         <details key={exId} className="group/ex border border-border/30 rounded-lg overflow-hidden">
                           <summary className="flex justify-between items-center cursor-pointer list-none [&::-webkit-details-marker]:hidden p-3 bg-secondary/10 hover:bg-secondary/20 transition-colors text-sm">
                             <span className="font-medium">{ex.name}</span>
-                            <span className="transition group-open/ex:rotate-180">
-                              <ChevronDown className="w-4 h-4 text-muted-foreground" />
+                            <span className="flex items-center gap-2">
+                              <Badge variant="outline" className="text-xs">
+                                Última: {exProgress[exProgress.length - 1].peso}kg
+                              </Badge>
+                              <span className="transition group-open/ex:rotate-180">
+                                <ChevronDown className="w-4 h-4 text-muted-foreground" />
+                              </span>
                             </span>
                           </summary>
                           <div className="p-4 border-t border-border/30">
@@ -223,9 +231,8 @@ export function ProgressPage() {
                       )
                     })}
                     {group.exercises?.filter((ex, i) => {
-                      const exId = ex.id || `${group.id}-${i}`
-                      const groupSessions = sessions.filter(s => s.groupId === group.id || s.personalWorkoutId === group.id)
-                      return groupSessions.some(s => s.exerciseWeights?.[exId] !== undefined)
+                      const exId = getExerciseKey(ex, group.id, i)
+                      return sessions.some((s) => getExerciseWeightFromSession(s, exId, ex.name) !== null)
                     }).length === 0 && (
                       <p className="text-sm text-muted-foreground text-center py-4">Nenhum histórico de peso para este grupo ainda.</p>
                     )}

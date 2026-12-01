@@ -3,7 +3,16 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { Timestamp, doc, getDoc, addDoc, collection, serverTimestamp, getDocs, query, where, updateDoc } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/contexts/AuthContext'
-import { WorkoutGroup, Exercise } from '@/types'
+import { CompletedExerciseSnapshot, WorkoutGroup, Exercise, WorkoutSession } from '@/types'
+import {
+  extractLastExerciseWeights,
+  fetchUserSessions,
+  formatWeightValue,
+  getExerciseKey,
+  normalizeExerciseName,
+  parseWeightInput,
+} from '@/lib/sessions'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,9 +40,12 @@ export function SessionPage() {
   const { groupId } = useParams<{ groupId: string }>()
   const { appUser } = useAuth()
   const navigate = useNavigate()
+  const openReceipt = useWorkoutAiStore((state) => state.openReceipt)
 
   const [group, setGroup] = useState<WorkoutGroup | null>(null)
   const [completedIds, setCompletedIds] = useState<Set<string>>(new Set())
+  const [exerciseWeights, setExerciseWeights] = useState<Record<string, string>>({})
+  const [lastWeights, setLastWeights] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [expandedExercise, setExpandedExercise] = useState<string | null>(null)
@@ -51,12 +63,17 @@ export function SessionPage() {
     const load = async () => {
       const snap = await getDoc(doc(db, 'workoutGroups', groupId))
       if (snap.exists()) {
-        setGroup({ id: snap.id, ...snap.data() } as WorkoutGroup)
+        const loadedGroup = { id: snap.id, ...snap.data() } as WorkoutGroup
+        setGroup(loadedGroup)
+        if (appUser) {
+          const sessions = await fetchUserSessions(appUser.uid, 100)
+          setLastWeights(extractLastExerciseWeights(sessions, loadedGroup.exercises ?? [], loadedGroup.id))
+        }
       }
       setLoading(false)
     }
     load()
-  }, [groupId])
+  }, [groupId, appUser])
 
   const toggleExercise = (id: string) => {
     setCompletedIds((prev) => {
@@ -76,20 +93,55 @@ export function SessionPage() {
 
     setSaving(true)
     try {
-      // Save session
       const sessionDate = form.date
         ? parseLocalDateInput(form.date, startedAt)
         : startedAt
 
-      await addDoc(collection(db, 'sessions'), {
+      const recordedWeights: Record<string, number> = {}
+      const recordedWeightsByName: Record<string, number> = {}
+      const completedSnapshots: CompletedExerciseSnapshot[] = []
+
+      ;(group.exercises ?? []).forEach((ex, index) => {
+        const id = getExerciseKey(ex, group.id, index)
+        const typedWeight = parseWeightInput(exerciseWeights[id])
+        const resolvedWeight = typedWeight !== null ? typedWeight : (lastWeights[id] ?? null)
+
+        if (resolvedWeight !== null) {
+          recordedWeights[id] = resolvedWeight
+          const normName = normalizeExerciseName(ex.name)
+          if (normName) recordedWeightsByName[normName] = resolvedWeight
+        }
+
+        if (completedIds.has(id)) {
+          completedSnapshots.push({
+            id,
+            name: ex.name,
+            sets: String(ex.sets),
+            reps: String(ex.reps),
+            ...(ex.equipmentName ? { equipmentName: ex.equipmentName } : {}),
+            ...(resolvedWeight !== null ? { weightKg: resolvedWeight } : {}),
+          })
+        }
+      })
+
+      const sessionTimestamp = Timestamp.fromDate(sessionDate)
+      const durationMinutes = parseInt(form.durationMinutes)
+      const bodyWeightKg = parseWeightInput(form.bodyWeightKg) ?? 0
+
+      const docRef = await addDoc(collection(db, 'sessions'), {
         userId: appUser.uid,
         groupId: group.id,
         groupName: group.name,
-        date: Timestamp.fromDate(sessionDate),
-        durationMinutes: parseInt(form.durationMinutes),
-        bodyWeightKg: parseFloat(form.bodyWeightKg),
+        muscleTarget: group.muscleTarget || '',
+        date: sessionTimestamp,
+        durationMinutes,
+        bodyWeightKg,
         notes: form.notes,
         completedExerciseIds: Array.from(completedIds),
+        totalExercises: group.exercises?.length || 0,
+        exerciseWeights: recordedWeights,
+        exerciseWeightsByName: recordedWeightsByName,
+        completedExercises: completedSnapshots,
         createdAt: serverTimestamp(),
       })
 
@@ -105,7 +157,26 @@ export function SessionPage() {
         await updateDoc(doc(db, 'users', userDoc.id), { currentGroupIndex: nextIndex })
       }
 
+      const savedSession: WorkoutSession = {
+        id: docRef.id,
+        userId: appUser.uid,
+        groupId: group.id,
+        groupName: group.name,
+        muscleTarget: group.muscleTarget || '',
+        date: sessionTimestamp,
+        durationMinutes,
+        bodyWeightKg,
+        notes: form.notes,
+        completedExerciseIds: Array.from(completedIds),
+        totalExercises: group.exercises?.length || 0,
+        exerciseWeights: recordedWeights,
+        exerciseWeightsByName: recordedWeightsByName,
+        completedExercises: completedSnapshots,
+        createdAt: Timestamp.now(),
+      }
+
       toast.success('Treino registrado com sucesso! 💪')
+      openReceipt(savedSession, appUser.name)
       navigate('/dashboard')
     } catch (err) {
       toast.error('Erro ao salvar a sessão.')
@@ -175,26 +246,28 @@ export function SessionPage() {
 
       {/* Exercises */}
       <div className="space-y-3">
-        {group.exercises?.map((ex: Exercise) => {
-          const isDone = completedIds.has(ex.id)
-          const isExpanded = expandedExercise === ex.id
+        {group.exercises?.map((ex: Exercise, index: number) => {
+          const exId = getExerciseKey(ex, group.id, index)
+          const isDone = completedIds.has(exId)
+          const isExpanded = expandedExercise === exId
+          const prevWeight = lastWeights[exId]
 
           return (
             <Card
-              key={ex.id}
+              key={exId}
               className={`border transition-all cursor-pointer ${
                 isDone
                   ? 'border-primary/50 bg-primary/5'
                   : 'border-border/50 hover:border-primary/30'
               }`}
-              onClick={() => setExpandedExercise(isExpanded ? null : ex.id)}
+              onClick={() => setExpandedExercise(isExpanded ? null : exId)}
             >
               <CardContent className="p-4">
                 <div className="flex items-center gap-3">
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      toggleExercise(ex.id)
+                      toggleExercise(exId)
                     }}
                     className="shrink-0"
                   >
@@ -210,13 +283,26 @@ export function SessionPage() {
                       <p className={`font-medium ${isDone ? 'line-through text-muted-foreground' : ''}`}>
                         {ex.name}
                       </p>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <Input
+                          type="text"
+                          inputMode="decimal"
+                          className="h-8 w-20 text-xs"
+                          value={exerciseWeights[exId] ?? ''}
+                          onChange={(e) =>
+                            setExerciseWeights((prev) => ({
+                              ...prev,
+                              [exId]: e.target.value.replace(/[^0-9.,]/g, ''),
+                            }))
+                          }
+                          placeholder={prevWeight != null ? `↑ ${formatWeightValue(prevWeight)}kg` : 'kg'}
+                          aria-label={`Peso usado em ${ex.name}, em kg`}
+                        />
                         <Badge variant="outline" className="text-xs">{ex.sets}x{ex.reps}</Badge>
                         <a
-                          href={getYouTubeSearchUrl(ex.videoSearchQuery)}
+                          href={getYouTubeSearchUrl(ex.videoSearchQuery || ex.name)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          onClick={(e) => e.stopPropagation()}
                           className="text-primary hover:text-primary/80"
                         >
                           <ExternalLink className="w-4 h-4" />
@@ -225,6 +311,7 @@ export function SessionPage() {
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {ex.equipmentName} • {ex.restSeconds}s de descanso
+                      {prevWeight != null ? ` • Última carga: ${formatWeightValue(prevWeight)} kg` : ''}
                     </p>
                   </div>
                 </div>

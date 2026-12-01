@@ -9,16 +9,19 @@ import {
   X,
   Bot,
   BookOpen,
+  Camera,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
 import { Button } from '@/components/ui/button'
 import { AiAssistantPanel } from '@/components/shared/AiAssistantPanel'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
 import { cn } from '@/lib/utils'
 
 const userLinks = [
   { to: '/dashboard', label: 'Início', icon: LayoutDashboard, end: true },
   { to: '/workouts', label: 'Meus Treinos', icon: Dumbbell },
+  { to: '/equipment', label: 'Aparelhos (Foto IA)', icon: Camera },
   { to: '/library', label: 'Biblioteca', icon: BookOpen },
   { to: '/calendar', label: 'Calendário', icon: Calendar },
   { to: '/progress', label: 'Progresso', icon: TrendingUp },
@@ -28,7 +31,7 @@ export function UserLayout() {
   const { appUser, logout, isAdmin } = useAuth()
   const navigate = useNavigate()
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [aiOpen, setAiOpen] = useState(false)
+  const { aiOpen, openAi, closeAi } = useWorkoutAiStore()
 
   // Se o appUser carregar e for admin, redireciona para o painel admin
   useEffect(() => {
@@ -93,7 +96,7 @@ export function UserLayout() {
 
           {/* Botão IA Personal Trainer */}
           <button
-            onClick={() => { setAiOpen(true); setSidebarOpen(false) }}
+            onClick={() => { openAi(); setSidebarOpen(false) }}
             className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all mt-2 text-muted-foreground hover:text-foreground group relative overflow-hidden border border-dashed border-primary/30 hover:border-primary/60 hover:bg-primary/5"
           >
             <div className="w-4 h-4 shrink-0 relative">
@@ -127,13 +130,36 @@ export function UserLayout() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="lg:hidden flex items-center gap-4 px-4 py-3 border-b border-border bg-card">
-          <Button variant="ghost" size="icon" onClick={() => setSidebarOpen(!sidebarOpen)}>
-            {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </Button>
-          <div className="flex items-center gap-2">
-            <Dumbbell className="w-5 h-5 text-primary" />
-            <span className="font-bold text-sm">EdGym</span>
+        <header className="lg:hidden flex items-center justify-between gap-4 px-4 py-3 border-b border-border bg-card">
+          <div className="flex items-center gap-3">
+            <Button variant="ghost" size="icon" onClick={() => setSidebarOpen(!sidebarOpen)}>
+              {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </Button>
+            <div className="flex items-center gap-2">
+              <Dumbbell className="w-5 h-5 text-primary" />
+              <span className="font-bold text-sm">EdGym</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => navigate('/equipment')}
+              className="h-8 w-8 text-muted-foreground hover:text-primary"
+              title="Meus Aparelhos (Foto IA)"
+              aria-label="Meus Aparelhos (Foto IA)"
+            >
+              <Camera className="w-4 h-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openAi()}
+              className="h-8 gap-1.5 border-primary/40 text-xs text-primary"
+            >
+              <Bot className="w-4 h-4" />
+              Robô Ed
+            </Button>
           </div>
         </header>
 
@@ -142,7 +168,7 @@ export function UserLayout() {
         </main>
       </div>
 
-      <AiAssistantPanel isOpen={aiOpen} onClose={() => setAiOpen(false)} />
+      <AiAssistantPanel isOpen={aiOpen} onClose={closeAi} />
     </div>
   )
 }

@@ -16,11 +16,12 @@ import { SessionPage } from '@/pages/user/SessionPage'
 import { CalendarPage } from '@/pages/user/CalendarPage'
 import { ProgressPage } from '@/pages/user/ProgressPage'
 import { ExerciseLibraryPage } from '@/pages/shared/ExerciseLibraryPage'
+import { WorkoutReceiptDialog } from '@/components/user/WorkoutReceiptDialog'
 
 // Redireciona baseado no role — dentro do AuthProvider para usar useAuth()
 function RoleRedirect() {
-  const { isAdmin, loading, currentUser } = useAuth()
-  if (loading) return null
+  const { isAdmin, loading, currentUser, appUser } = useAuth()
+  if (loading || (currentUser && !appUser)) return null
   if (!currentUser) return <Navigate to="/login" replace />
   return <Navigate to={isAdmin ? '/admin' : '/dashboard'} replace />
 }
@@ -51,6 +52,7 @@ function AppRoutes() {
           <Route element={<UserLayout />}>
             <Route path="/dashboard" element={<UserDashboard />} />
             <Route path="/workouts" element={<UserWorkoutsPage />} />
+            <Route path="/equipment" element={<EquipmentPage />} />
             <Route path="/calendar" element={<CalendarPage />} />
             <Route path="/progress" element={<ProgressPage />} />
             <Route path="/library" element={<ExerciseLibraryPage />} />
@@ -61,6 +63,8 @@ function AppRoutes() {
         {/* Fallback */}
         <Route path="*" element={<RoleRedirect />} />
       </Routes>
+
+      <WorkoutReceiptDialog />
 
       <Toaster
         position="bottom-right"

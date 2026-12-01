@@ -73,6 +73,7 @@ export function UsersPage() {
         role: 'user',
         assignedGroupIds: [],
         currentGroupIndex: 0,
+        isolatedScope: true,
         createdAt: serverTimestamp(),
       })
 

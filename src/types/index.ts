@@ -18,6 +18,7 @@ export interface LibraryExercise {
   category: ExerciseCategory
   videoSearchQuery: string
   aiGenerated: boolean
+  ownerId?: string
   createdAt: Timestamp
 }
 
@@ -28,6 +29,7 @@ export interface AppUser {
   role: UserRole
   assignedGroupIds: string[]
   currentGroupIndex: number
+  isolatedScope?: boolean
   createdAt: Timestamp
 }
 
@@ -38,6 +40,7 @@ export interface Equipment {
   musclesWorked: string[]
   aiSuggestions: string // raw AI tip text
   createdAt: Timestamp
+  ownerId?: string
 }
 
 export interface Exercise {
@@ -51,6 +54,7 @@ export interface Exercise {
   restSeconds: number
   videoSearchQuery: string
   imageUrl?: string
+  ownerId?: string
   orderIndex: number
 }
 
@@ -75,18 +79,46 @@ export interface PersonalWorkout {
   updatedAt?: Timestamp
 }
 
+export interface CompletedExerciseSnapshot {
+  id: string
+  name: string
+  sets: string
+  reps: string
+  equipmentName?: string
+  weightKg?: number
+  substitutedFrom?: string
+}
+
+export interface TemporarySubstitution {
+  originalExerciseId: string
+  originalExerciseName: string
+  substituteName: string
+  equipmentName: string
+  sets: string
+  reps: string
+  restSeconds: number
+  description: string
+  videoSearchQuery: string
+  reason?: string
+  createdAt: number
+}
+
 export interface WorkoutSession {
   id: string
   userId: string
   date: Timestamp
   groupId: string
   groupName: string
+  muscleTarget?: string
   personalWorkoutId?: string
   durationMinutes: number
   bodyWeightKg: number
   notes: string
   completedExerciseIds: string[]
+  totalExercises?: number
   exerciseWeights?: Record<string, number>
+  exerciseWeightsByName?: Record<string, number>
+  completedExercises?: CompletedExerciseSnapshot[]
   createdAt: Timestamp
 }
 

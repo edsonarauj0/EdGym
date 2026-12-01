@@ -17,13 +17,18 @@ import {
   Play,
   Flame,
   Loader2,
+  Share2,
+  Camera,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { formatDate, formatDuration, getSessionTimestampMs, toLocalDateInputValue } from '@/lib/utils'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
 
 export function UserDashboard() {
   const { appUser } = useAuth()
   const navigate = useNavigate()
+  const workoutsVersion = useWorkoutAiStore((state) => state.workoutsVersion)
+  const openReceipt = useWorkoutAiStore((state) => state.openReceipt)
   const [todayGroup, setTodayGroup] = useState<WorkoutGroup | null>(null)
   const [assignedGroups, setAssignedGroups] = useState<WorkoutGroup[]>([])
   const [personalWorkout, setPersonalWorkout] = useState<PersonalWorkout | null>(null)
@@ -145,7 +150,7 @@ export function UserDashboard() {
     }
 
     loadDashboard()
-  }, [appUser, refreshKey])
+  }, [appUser, refreshKey, workoutsVersion])
 
   if (loading) {
     return (
@@ -162,13 +167,25 @@ export function UserDashboard() {
   return (
     <div className="space-y-6">
       {/* Greeting */}
-      <div>
-        <h1 className="text-2xl font-bold">
-          Olá, {appUser?.name?.split(' ')[0] || 'Atleta'} 💪
-        </h1>
-        <p className="text-muted-foreground mt-1">
-          {new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">
+            Olá, {appUser?.name?.split(' ')[0] || 'Atleta'} 💪
+          </h1>
+          <p className="text-muted-foreground mt-1">
+            {new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={() => navigate('/equipment')}>
+            <Camera className="w-4 h-4 mr-1.5 text-primary" />
+            Aparelhos (Foto IA)
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => navigate('/workouts')}>
+            <Dumbbell className="w-4 h-4 mr-1.5" />
+            Meus Treinos
+          </Button>
+        </div>
       </div>
 
       {/* Quick stats */}
@@ -319,7 +336,17 @@ export function UserDashboard() {
                     <Clock className="w-3 h-3" />
                     {formatDuration(session.durationMinutes)}
                   </Badge>
-                  <Badge variant="outline">{session.bodyWeightKg}kg</Badge>
+                  {session.bodyWeightKg > 0 && <Badge variant="outline">{session.bodyWeightKg}kg</Badge>}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-muted-foreground hover:text-primary"
+                    onClick={() => openReceipt(session, appUser?.name || '')}
+                    title="Compartilhar comprovante"
+                    aria-label="Compartilhar comprovante"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </Button>
                 </div>
               </div>
             ))}

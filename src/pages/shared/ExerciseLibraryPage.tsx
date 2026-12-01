@@ -12,6 +12,8 @@ import { db } from '@/lib/firebase'
 import { generateLibraryExercises } from '@/lib/gemini'
 import { LibraryExercise, WorkoutGroup, ExerciseDifficulty, ExerciseCategory } from '@/types'
 import { useAuth } from '@/contexts/AuthContext'
+import { canAccessScopedItem, canManageScopedItem } from '@/lib/scope'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
 import { getYouTubeSearchUrl } from '@/lib/utils'
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
@@ -162,9 +164,10 @@ interface AiGenerateDialogProps {
   open: boolean
   onClose: () => void
   onGenerated: () => void
+  ownerId?: string
 }
 
-function AiGenerateDialog({ open, onClose, onGenerated }: AiGenerateDialogProps) {
+function AiGenerateDialog({ open, onClose, onGenerated, ownerId }: AiGenerateDialogProps) {
   const [prompt, setPrompt] = useState('')
   const [generating, setGenerating] = useState(false)
 
@@ -174,12 +177,13 @@ function AiGenerateDialog({ open, onClose, onGenerated }: AiGenerateDialogProps)
     setGenerating(true)
     try {
       const results = await generateLibraryExercises(prompt)
-      // Save all to Firestore
+      // Save all to Firestore (no escopo do usuário quando não for admin)
       await Promise.all(
         results.map((ex) =>
           addDoc(collection(db, 'libraryExercises'), {
             ...ex,
             aiGenerated: true,
+            ...(ownerId ? { ownerId } : {}),
             createdAt: serverTimestamp(),
           }),
         ),
@@ -435,12 +439,12 @@ function FilterBar({ filters, onChange, allMuscles, allEquipment, totalShown, to
 
 interface ExerciseCardProps {
   exercise: LibraryExercise
-  isAdmin: boolean
+  canDelete: boolean
   onAddToGroup?: () => void
   onDelete?: () => void
 }
 
-function ExerciseCard({ exercise, isAdmin, onAddToGroup, onDelete }: ExerciseCardProps) {
+function ExerciseCard({ exercise, canDelete, onAddToGroup, onDelete }: ExerciseCardProps) {
   const isEquipmentExercise = exercise.id.startsWith('eq__')
 
   return (
@@ -518,7 +522,7 @@ function ExerciseCard({ exercise, isAdmin, onAddToGroup, onDelete }: ExerciseCar
           </a>
 
           <div className="flex gap-1">
-            {isAdmin && onAddToGroup && (
+            {onAddToGroup && (
               <Button
                 size="sm"
                 variant="outline"
@@ -529,7 +533,7 @@ function ExerciseCard({ exercise, isAdmin, onAddToGroup, onDelete }: ExerciseCar
                 Grupo
               </Button>
             )}
-            {isAdmin && onDelete && (
+            {canDelete && onDelete && (
               <Button
                 size="icon"
                 variant="ghost"
@@ -549,7 +553,8 @@ function ExerciseCard({ exercise, isAdmin, onAddToGroup, onDelete }: ExerciseCar
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export function ExerciseLibraryPage() {
-  const { isAdmin } = useAuth()
+  const { appUser, isAdmin } = useAuth()
+  const bumpWorkoutsVersion = useWorkoutAiStore((state) => state.bumpWorkoutsVersion)
   const [exercises, setExercises] = useState<LibraryExercise[]>([])
   const [groups, setGroups] = useState<WorkoutGroup[]>([])
   const [loading, setLoading] = useState(true)
@@ -574,42 +579,53 @@ export function ExerciseLibraryPage() {
         getDocs(collection(db, 'equipment')),
       ])
 
-      // Map equipment by id to get musclesWorked
+      // Map equipment by id to get musclesWorked (respeitando escopo do usuário)
       const equipmentMap: Record<string, string[]> = {}
+      const visibleEquipIds = new Set<string>()
       equipSnap.docs.forEach((d) => {
         const data = d.data()
+        if (!canAccessScopedItem({ ownerId: data.ownerId }, appUser, isAdmin)) return
+        visibleEquipIds.add(d.id)
         equipmentMap[d.id] = data.musclesWorked || []
       })
 
       // Existing equipment exercises adapted to LibraryExercise format
-      const equipmentExercises: LibraryExercise[] = exercisesSnap.docs.map((d) => {
-        const ex = d.data()
-        return {
-          id: `eq__${d.id}`,           // prefix to distinguish from library ones
-          name: ex.name,
-          description: ex.description || '',
-          muscleGroups: equipmentMap[ex.equipmentId] || [],
-          equipment: ex.equipmentName || 'Aparelho',
-          sets: ex.sets || '3',
-          reps: ex.reps || '10-12',
-          restSeconds: ex.restSeconds ?? 60,
-          difficulty: 'Intermediário' as const,
-          category: 'Força' as const,
-          videoSearchQuery: ex.videoSearchQuery || ex.name,
-          aiGenerated: false,
-          createdAt: ex.createdAt,
-          _source: 'equipment',         // internal marker
-          _originalId: d.id,            // real Firestore id for add-to-group
-        } as LibraryExercise & { _source: string; _originalId: string }
-      })
+      const equipmentExercises: LibraryExercise[] = exercisesSnap.docs
+        .filter((d) => {
+          const ex = d.data()
+          const eqVisible = !ex.equipmentId || visibleEquipIds.has(ex.equipmentId)
+          return eqVisible && canAccessScopedItem({ ownerId: ex.ownerId }, appUser, isAdmin)
+        })
+        .map((d) => {
+          const ex = d.data()
+          return {
+            id: `eq__${d.id}`,           // prefix to distinguish from library ones
+            name: ex.name,
+            description: ex.description || '',
+            muscleGroups: equipmentMap[ex.equipmentId] || [],
+            equipment: ex.equipmentName || 'Aparelho',
+            sets: ex.sets || '3',
+            reps: ex.reps || '10-12',
+            restSeconds: ex.restSeconds ?? 60,
+            difficulty: 'Intermediário' as const,
+            category: 'Força' as const,
+            videoSearchQuery: ex.videoSearchQuery || ex.name,
+            aiGenerated: false,
+            ownerId: ex.ownerId,
+            createdAt: ex.createdAt,
+            _source: 'equipment',         // internal marker
+            _originalId: d.id,            // real Firestore id for add-to-group
+          } as LibraryExercise & { _source: string; _originalId: string }
+        })
 
-      // Library exercises (AI-generated via the new collection)
-      const libraryExercises: LibraryExercise[] = libSnap.docs.map(
-        (d) => ({ id: d.id, ...d.data() } as LibraryExercise),
-      )
+      // Library exercises (respeitando escopo do usuário)
+      const libraryExercises: LibraryExercise[] = libSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as LibraryExercise))
+        .filter((ex) => canAccessScopedItem(ex, appUser, isAdmin))
 
       setExercises([...equipmentExercises, ...libraryExercises])
-      setGroups(groupsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutGroup)))
+      const allGroups = groupsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutGroup))
+      setGroups(isAdmin ? allGroups : allGroups.filter((g) => g.ownerId === appUser?.uid))
     } finally {
       setLoading(false)
     }
@@ -667,17 +683,14 @@ export function ExerciseLibraryPage() {
             Biblioteca de Exercícios
           </h1>
           <p className="text-muted-foreground mt-1">
-            Repositório global de exercícios criados e recomendados pela IA
-            {isAdmin && ' • Admins podem adicionar exercícios aos grupos de treino'}
+            Repositório de exercícios criados e recomendados pela IA • Adicione exercícios diretamente aos seus grupos de treino
           </p>
         </div>
 
-        {isAdmin && (
-          <Button onClick={() => setAiDialogOpen(true)} className="shrink-0">
-            <Sparkles className="w-4 h-4" />
-            Gerar com IA
-          </Button>
-        )}
+        <Button onClick={() => setAiDialogOpen(true)} className="shrink-0">
+          <Sparkles className="w-4 h-4" />
+          Gerar com IA
+        </Button>
       </div>
 
       {/* Filters */}
@@ -701,9 +714,7 @@ export function ExerciseLibraryPage() {
             <BookOpen className="w-14 h-14 mx-auto mb-4 text-muted-foreground opacity-30" />
             <p className="text-muted-foreground font-medium">Biblioteca vazia</p>
             <p className="text-sm text-muted-foreground mt-1">
-              {isAdmin
-                ? 'Clique em "Gerar com IA" para criar os primeiros exercícios.'
-                : 'Nenhum exercício foi adicionado à biblioteca ainda.'}
+              Clique em "Gerar com IA" para criar os primeiros exercícios.
             </p>
           </CardContent>
         </Card>
@@ -723,7 +734,7 @@ export function ExerciseLibraryPage() {
             <ExerciseCard
               key={ex.id}
               exercise={ex}
-              isAdmin={!!isAdmin}
+              canDelete={!ex.id.startsWith('eq__') && canManageScopedItem(ex, appUser, isAdmin)}
               onAddToGroup={() => setAddToGroupExercise(ex)}
               onDelete={() => handleDelete(ex.id, ex.name)}
             />
@@ -736,6 +747,7 @@ export function ExerciseLibraryPage() {
         open={aiDialogOpen}
         onClose={() => setAiDialogOpen(false)}
         onGenerated={loadData}
+        ownerId={!isAdmin ? appUser?.uid : undefined}
       />
 
       {/* Add to Group Dialog */}
@@ -745,7 +757,10 @@ export function ExerciseLibraryPage() {
           groups={groups}
           open={!!addToGroupExercise}
           onClose={() => setAddToGroupExercise(null)}
-          onAdded={loadData}
+          onAdded={() => {
+            bumpWorkoutsVersion()
+            loadData()
+          }}
         />
       )}
     </div>

@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { collection, addDoc, getDocs, deleteDoc, doc, serverTimestamp } from 'firebase/firestore'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { collection, addDoc, getDocs, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
-import { Equipment, Exercise } from '@/types'
+import { useAuth } from '@/contexts/AuthContext'
+import { canAccessScopedItem, canManageScopedItem } from '@/lib/scope'
+import { useWorkoutAiStore } from '@/stores/workoutAiStore'
+import { Equipment, Exercise, WorkoutGroup } from '@/types'
 import { analyzeEquipmentImage } from '@/lib/gemini'
 import { uploadToCloudinary, fileToBase64 } from '@/lib/cloudinary'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
@@ -18,14 +21,19 @@ import {
   ImageIcon,
   Lightbulb,
   Clock,
+  Plus,
+  Layers,
 } from 'lucide-react'
 import { getYouTubeSearchUrl } from '@/lib/utils'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 export function EquipmentPage() {
+  const { appUser, isAdmin } = useAuth()
+  const bumpWorkoutsVersion = useWorkoutAiStore((state) => state.bumpWorkoutsVersion)
   const [equipment, setEquipment] = useState<Equipment[]>([])
   const [exercisesByEquipment, setExercisesByEquipment] = useState<Record<string, Exercise[]>>({})
+  const [editableGroups, setEditableGroups] = useState<WorkoutGroup[]>([])
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [analyzing, setAnalyzing] = useState(false)
@@ -33,32 +41,49 @@ export function EquipmentPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [aiResult, setAiResult] = useState<Awaited<ReturnType<typeof analyzeEquipmentImage>> | null>(null)
   const [detailsEquipment, setDetailsEquipment] = useState<Equipment | null>(null)
+  const [addingExercise, setAddingExercise] = useState<Exercise | null>(null)
+  const [addingToGroupId, setAddingToGroupId] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const loadEquipment = async () => {
+  const loadEquipment = useCallback(async () => {
     setLoading(true)
     try {
-      const [equipSnap, exercisesSnap] = await Promise.all([
+      const [equipSnap, exercisesSnap, groupsSnap] = await Promise.all([
         getDocs(collection(db, 'equipment')),
         getDocs(collection(db, 'exercises')),
+        getDocs(collection(db, 'workoutGroups')),
       ])
 
-      setEquipment(equipSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Equipment)))
+      const allEquipment = equipSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Equipment))
+      const visibleEquipment = allEquipment.filter((eq) =>
+        canAccessScopedItem(eq, appUser, isAdmin),
+      )
+      const visibleEquipmentIds = new Set(visibleEquipment.map((eq) => eq.id))
+      setEquipment(visibleEquipment)
 
       const grouped: Record<string, Exercise[]> = {}
       exercisesSnap.docs.forEach((d) => {
         const ex = { id: d.id, ...d.data() } as Exercise
+        if (!visibleEquipmentIds.has(ex.equipmentId) || !canAccessScopedItem(ex, appUser, isAdmin)) {
+          return
+        }
         if (!grouped[ex.equipmentId]) grouped[ex.equipmentId] = []
         grouped[ex.equipmentId].push(ex)
       })
       Object.values(grouped).forEach((list) => list.sort((a, b) => a.orderIndex - b.orderIndex))
       setExercisesByEquipment(grouped)
+
+      const allGroups = groupsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkoutGroup))
+      const userEditableGroups = isAdmin
+        ? allGroups
+        : allGroups.filter((g) => g.ownerId === appUser?.uid)
+      setEditableGroups(userEditableGroups)
     } finally {
       setLoading(false)
     }
-  }
+  }, [appUser, isAdmin])
 
-  useEffect(() => { loadEquipment() }, [])
+  useEffect(() => { loadEquipment() }, [loadEquipment])
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -96,6 +121,7 @@ export function EquipmentPage() {
         imageUrl,
         musclesWorked: aiResult.musclesWorked,
         aiSuggestions: aiResult.tips.join(' '),
+        ...(!isAdmin && appUser?.uid ? { ownerId: appUser.uid } : {}),
         createdAt: serverTimestamp(),
       })
 
@@ -110,6 +136,7 @@ export function EquipmentPage() {
             reps: ex.reps,
             restSeconds: ex.restSeconds,
             videoSearchQuery: ex.videoSearchQuery,
+            ...(!isAdmin && appUser?.uid ? { ownerId: appUser.uid } : {}),
             orderIndex: index,
           })
         )
@@ -129,14 +156,18 @@ export function EquipmentPage() {
     }
   }
 
-  const handleDelete = async (e: React.MouseEvent, id: string, name: string) => {
+  const handleDelete = async (e: React.MouseEvent, eq: Equipment) => {
     e.stopPropagation()
-    if (!confirm(`Remover "${name}"?`)) return
+    if (!canManageScopedItem(eq, appUser, isAdmin)) {
+      toast.error('Você só pode remover aparelhos cadastrados por você.')
+      return
+    }
+    if (!confirm(`Remover "${eq.name}"?`)) return
 
     // Remove o aparelho e seus exercícios associados
-    const relatedExercises = exercisesByEquipment[id] ?? []
+    const relatedExercises = exercisesByEquipment[eq.id] ?? []
     await Promise.all([
-      deleteDoc(doc(db, 'equipment', id)),
+      deleteDoc(doc(db, 'equipment', eq.id)),
       ...relatedExercises.map((ex) => deleteDoc(doc(db, 'exercises', ex.id))),
     ])
 
@@ -144,15 +175,48 @@ export function EquipmentPage() {
     await loadEquipment()
   }
 
+  const handleAddExerciseToGroup = async (group: WorkoutGroup, exercise: Exercise) => {
+    setAddingToGroupId(group.id)
+    try {
+      const newExercise: Exercise = {
+        id: crypto.randomUUID(),
+        name: exercise.name,
+        equipmentId: exercise.equipmentId || detailsEquipment?.id || '',
+        equipmentName: exercise.equipmentName || detailsEquipment?.name || '',
+        description: exercise.description || '',
+        sets: String(exercise.sets || '3'),
+        reps: String(exercise.reps || '10-12'),
+        restSeconds: Number(exercise.restSeconds ?? 60) || 60,
+        videoSearchQuery: exercise.videoSearchQuery || exercise.name,
+        ...(detailsEquipment?.imageUrl ? { imageUrl: detailsEquipment.imageUrl } : {}),
+        orderIndex: group.exercises?.length || 0,
+      }
+      await updateDoc(doc(db, 'workoutGroups', group.id), {
+        exercises: [...(group.exercises || []), newExercise],
+      })
+      toast.success(`"${exercise.name}" adicionado ao grupo "${group.name}"!`)
+      bumpWorkoutsVersion()
+      setAddingExercise(null)
+      await loadEquipment()
+    } catch (err) {
+      console.error(err)
+      toast.error('Erro ao adicionar exercício ao grupo.')
+    } finally {
+      setAddingToGroupId(null)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold flex items-center gap-2">
           <Monitor className="w-6 h-6 text-primary" />
-          Aparelhos da Academia
+          {isAdmin ? 'Aparelhos da Academia' : 'Meus Aparelhos (Foto IA)'}
         </h1>
         <p className="text-muted-foreground mt-1">
-          Tire uma foto de um aparelho e a IA vai identificar e sugerir os treinos automaticamente
+          {isAdmin
+            ? 'Tire uma foto de um aparelho e a IA vai identificar e sugerir os treinos automaticamente'
+            : 'Envie fotos dos aparelhos que você usa — a IA identifica os músculos, sugere exercícios e salva no seu espaço'}
         </p>
       </div>
 
@@ -332,15 +396,22 @@ export function EquipmentPage() {
                   )}
                   <CardContent className="p-4">
                     <div className="flex items-start justify-between mb-2">
-                      <h3 className="font-semibold">{eq.name}</h3>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 text-muted-foreground hover:text-red-400 hover:bg-red-400/10"
-                        onClick={(e) => handleDelete(e, eq.id, eq.name)}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </Button>
+                      <div>
+                        <h3 className="font-semibold">{eq.name}</h3>
+                        {eq.ownerId === appUser?.uid && !isAdmin && (
+                          <span className="text-[11px] text-primary">Adicionado por você</span>
+                        )}
+                      </div>
+                      {canManageScopedItem(eq, appUser, isAdmin) && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-muted-foreground hover:text-red-400 hover:bg-red-400/10"
+                          onClick={(e) => handleDelete(e, eq)}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-1 mb-2">
                       {eq.musclesWorked?.slice(0, 3).map((m) => (
@@ -422,22 +493,34 @@ export function EquipmentPage() {
                       {ex.description && (
                         <p className="text-xs text-muted-foreground">{ex.description}</p>
                       )}
-                      <div className="flex items-center justify-between pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         {ex.restSeconds != null && (
                           <span className="text-xs text-muted-foreground/70 flex items-center gap-1">
                             <Clock className="w-3 h-3" /> Descanso: {ex.restSeconds}s
                           </span>
                         )}
-                        {ex.videoSearchQuery && (
-                          <a
-                            href={getYouTubeSearchUrl(ex.videoSearchQuery)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-primary hover:text-primary/80 transition-colors text-xs flex items-center gap-1 font-medium"
+                        <div className="flex items-center gap-3 ml-auto">
+                          {ex.videoSearchQuery && (
+                            <a
+                              href={getYouTubeSearchUrl(ex.videoSearchQuery)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-primary hover:text-primary/80 transition-colors text-xs flex items-center gap-1 font-medium"
+                            >
+                              Ver vídeo <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => setAddingExercise(ex)}
                           >
-                            Ver vídeo <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                            <Plus className="w-3 h-3 mr-1" />
+                            Adicionar ao treino
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -445,6 +528,56 @@ export function EquipmentPage() {
               </div>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Add exercise to group dialog */}
+      <Dialog open={!!addingExercise} onOpenChange={(open) => !open && setAddingExercise(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-primary" />
+              Adicionar a um grupo de treino
+            </DialogTitle>
+            <DialogDescription>
+              Escolha em qual grupo deseja adicionar <strong>{addingExercise?.name}</strong>.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 mt-2 max-h-72 overflow-y-auto">
+            {editableGroups.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-6">
+                Você ainda não tem grupos pessoais criados. Crie um grupo em <strong>Meus Treinos</strong> primeiro!
+              </p>
+            ) : (
+              editableGroups.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  disabled={addingToGroupId === group.id}
+                  onClick={() => addingExercise && handleAddExerciseToGroup(group, addingExercise)}
+                  className="w-full flex items-center justify-between p-3 rounded-lg border border-border hover:border-primary/50 hover:bg-primary/5 transition-all text-left disabled:opacity-50"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="w-3 h-3 rounded-sm shrink-0"
+                      style={{ backgroundColor: group.colorHex || '#22c55e' }}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium truncate">{group.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {group.exercises?.length || 0} exercícios
+                      </p>
+                    </div>
+                  </div>
+                  {addingToGroupId === group.id ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" />
+                  ) : (
+                    <Plus className="w-4 h-4 text-primary shrink-0" />
+                  )}
+                </button>
+              ))
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>

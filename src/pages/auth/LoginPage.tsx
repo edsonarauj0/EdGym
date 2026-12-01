@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Dumbbell, Eye, EyeOff, Loader2 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
@@ -13,8 +13,14 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const { login, isAdmin } = useAuth()
+  const { login, currentUser, appUser, isAdmin, loading: authLoading } = useAuth()
   const navigate = useNavigate()
+
+  useEffect(() => {
+    if (!authLoading && currentUser && appUser) {
+      navigate(isAdmin ? '/admin' : '/dashboard', { replace: true })
+    }
+  }, [authLoading, currentUser, appUser, isAdmin, navigate])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -22,12 +28,8 @@ export function LoginPage() {
     setLoading(true)
 
     try {
-      await login(email, password)
-      // Redirect based on role — isAdmin will update after login
-      // We check after a brief delay via onAuthStateChanged
-      setTimeout(() => {
-        navigate(isAdmin ? '/admin' : '/dashboard')
-      }, 500)
+      const profile = await login(email, password)
+      navigate(profile?.role === 'admin' ? '/admin' : '/dashboard', { replace: true })
     } catch {
       setError('Email ou senha incorretos. Tente novamente.')
     } finally {

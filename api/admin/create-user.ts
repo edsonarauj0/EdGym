@@ -52,6 +52,7 @@ export default async function handler(req: Request) {
       role: 'user',
       assignedGroupIds,
       currentGroupIndex: 0,
+      isolatedScope: assignedGroupIds.length === 0,
       createdAt: FieldValue.serverTimestamp(),
     })
 
